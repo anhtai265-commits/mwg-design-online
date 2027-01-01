@@ -104,6 +104,12 @@
   .mbtn{background:var(--panel2);border:1px solid var(--border);color:var(--muted);border-radius:7px;padding:3px 9px;font-size:11px;font-weight:700;cursor:pointer}
   .mbtn:hover{border-color:var(--accent);color:var(--text)}
   .mbtn.active{background:var(--accent);border-color:var(--accent);color:#fff}
+  .card h2:has(.mbtns){flex-wrap:wrap;gap:8px}
+  .card h2 .mbtns{margin-left:0;gap:6px}
+  .mbtns .mbtn{min-height:30px}
+  .mbtns select.mbtn{appearance:auto;width:auto;background-color:var(--panel2)}
+  .mbtns select.active{background-color:var(--accent)}
+  .mbtns option{background:var(--panel2);color:var(--text)}
   #scoreTbl{min-width:0;width:100%}
   #scoreTbl .num,#scoreTbl th{white-space:nowrap}
   #scoreTbl th,#scoreTbl td{padding:8px 6px}
@@ -616,7 +622,64 @@ function noAccent(s){ return (s||"").toString().toLowerCase().normalize("NFD").r
 function monthOf(dateStr){ const m=(dateStr||"").match(/^\s*(\d{1,2})[\/\-.](\d{1,2})/); return m?parseInt(m[2],10):null; }
 // Tháng đại diện cho 1 task: theo NGÀY CẦN TK (thiết kế); chỉ fallback Ngày Live khi trống
 function taskMonth(r){ return monthOf(r.needBy)||monthOf(r.live)||null; }
-const MONTH_LABEL = m => "Tháng "+m;
+// YYYYMM keeps the same month in different years distinct.
+const periodOf=d=>d.getFullYear()*100+d.getMonth()+1;
+const MONTH_LABEL=p=>"Tháng "+String(p%100).padStart(2,"0")+"/"+Math.floor(p/100);
+function scorePeriod(label){
+  const m=String(label).match(/(\d{1,2})\s*[-/.]\s*(\d{4})/);
+  return m ? Number(m[2])*100+Number(m[1]) : null;
+}
+function taskPeriod(r){
+  const s=monthOf(r.needBy)?r.needBy:r.live;
+  const d=parseDMY(s);
+  if(!d) return null;
+  if(!/^\s*\d{1,2}[-/.]\d{1,2}[-/.]\d{2}/.test(s)){
+    // Sheet dates often omit the year. Prefer a unique matching scoreboard period.
+    const matches=scorePeriods.filter(p=>p%100===d.getMonth()+1);
+    if(matches.length===1) return matches[0];
+  }
+  return periodOf(d);
+}
+let scorePeriods=[];
+function renderYearMenus(el,items,current,allKey,allLabel,choose){
+  const groups=new Map();
+  for(const item of items){
+    const year=item.period?String(Math.floor(item.period/100)):"Khác";
+    if(!groups.has(year)) groups.set(year,[]);
+    groups.get(year).push(item);
+  }
+  const total=document.createElement("button");
+  total.type="button";
+  total.className="mbtn"+(current===allKey?" active":"");
+  total.textContent=allLabel;
+  total.setAttribute("aria-pressed",String(current===allKey));
+  total.onclick=()=>{choose(allKey);el.querySelector("button")?.focus({preventScroll:true});};
+  el.replaceChildren(total);
+  for(const year of [...groups.keys()].sort().reverse()){
+    const list=groups.get(year).sort((a,b)=>a.period-b.period);
+    const menu=document.createElement("select");
+    menu.className="mbtn";
+    menu.setAttribute("aria-label","Chọn tháng · "+year);
+    const placeholder=new Option(year,"");
+    placeholder.disabled=true;
+    menu.add(placeholder);
+    list.forEach(({key,period},i)=>{
+      menu.add(new Option(period?MONTH_LABEL(period):String(key),String(i)));
+      if(key===current){
+        menu.selectedIndex=i+1;
+        menu.classList.add("active");
+      }
+    });
+    if(!menu.classList.contains("active")) menu.selectedIndex=0;
+    const index=el.children.length;
+    menu.onchange=()=>{
+      if(menu.value==="") return;
+      choose(list[Number(menu.value)].key);
+      el.children[index]?.focus({preventScroll:true});
+    };
+    el.append(menu);
+  }
+}
 // Task có Ngày cần TK rơi vào THÁNG HIỆN TẠI -> highlight nổi bật trong thông báo
 function isCurMonthTask(r){ return taskMonth(r) === (new Date().getMonth()+1); }
 
@@ -828,7 +891,7 @@ async function loadData(){
     ? `<div class="err"><b>Đã tải nhưng thiếu:</b> ${errs.join(", ")}. Kiểm tra quyền chia sẻ / mạng rồi bấm ↻ Làm mới.</div>` : "";
   // mặc định bảng điểm = tháng mới nhất có dữ liệu
   const months=[...new Set(SCOREBOARD.map(s=>s.month))];
-  if(!scoreMonth || !months.includes(scoreMonth)) scoreMonth=months[months.length-1]||null;
+  scorePeriods=[...new Set(months.map(scorePeriod).filter(Boolean))];
   buildFilterOptions();
   renderSourceTabs();
   render();
@@ -1287,8 +1350,8 @@ function render(){
   renderSourceChart(data);
   renderMonthlyChart(data);
   // Khi chọn tháng ở Top Designer -> 3 biểu đồ Trạng thái / Site / Loại task chạy theo tháng đó
-  monthTag = (designerMonth!=="all") ? " · Tháng "+designerMonth : "";
-  const md = (designerMonth!=="all") ? data.filter(r=>taskMonth(r)===designerMonth) : data;
+  monthTag=designerMonth==="all"?"":" · "+MONTH_LABEL(designerMonth);
+  const md = (designerMonth!=="all") ? data.filter(r=>taskPeriod(r)===designerMonth) : data;
   renderStatusChart(md);
   renderSiteChart(md);
   renderTypeChart(md);
@@ -1538,21 +1601,21 @@ const designerColor=name=>DESIGNER_COLOR[name]||"#64748b";
 function renderMonthlyChart(data){
   const card=document.getElementById("cardMonthly");
   const withM=data.filter(r=>taskMonth(r));
-  const months=[...new Set(withM.map(taskMonth))].sort((a,b)=>a-b);
+  const months=[...new Set(withM.map(taskPeriod))].sort((a,b)=>a-b);
   if(!months.length){ card.hidden=true; return; }
   card.hidden=false;
   // nhãn 2 dòng: "Tháng m" + tổng task tháng đó
-  const monthTotals=months.map(m=>withM.filter(r=>taskMonth(r)===m).length);
+  const monthTotals=months.map(m=>withM.filter(r=>taskPeriod(r)===m).length);
   const labels=months.map((m,i)=>[MONTH_LABEL(m), monthTotals[i]+" task"]);
   let datasets;
   if(activeSource==="all"){
     datasets=ALL_SOURCES.filter(s=>s.inTotal).map(s=>({
       label:s.short,
-      data:months.map(m=>withM.filter(r=>r.source===s.key&&taskMonth(r)===m).length),
+      data:months.map(m=>withM.filter(r=>r.source===s.key&&taskPeriod(r)===m).length),
       backgroundColor:SRC_COLOR[s.key]||"#4f8cff",borderRadius:5,stack:"m"
     }));
   }else{
-    datasets=[{label:"Task",data:months.map(m=>withM.filter(r=>taskMonth(r)===m).length),backgroundColor:"#4f8cff",borderRadius:5}];
+    datasets=[{label:"Task",data:months.map(m=>withM.filter(r=>taskPeriod(r)===m).length),backgroundColor:"#4f8cff",borderRadius:5}];
   }
   drawChart("chartMonthly","bar",{labels,datasets},{
     plugins:{legend:{display:activeSource==="all",position:"bottom",labels:{color:"#e7ebf0",font:{size:11},boxWidth:12}}},
@@ -1571,20 +1634,18 @@ function renderTypeChart(data){
 
 function renderDesignerMonths(data){
   const el=document.getElementById("designerMonths");
-  const months=[...new Set(data.filter(r=>taskMonth(r)).map(taskMonth))].sort((a,b)=>a-b);
+  const months=[...new Set(data.filter(r=>taskPeriod(r)).map(taskPeriod))].sort((a,b)=>a-b);
   if(designerMonth!=="all" && !months.includes(designerMonth)) designerMonth="all";
-  const tabs=[{k:"all",label:"Tổng"}].concat(months.map(m=>({k:m,label:"T"+m})));
-  el.innerHTML=tabs.map(t=>`<button class="mbtn ${designerMonth==t.k?'active':''}" data-m="${t.k}">${t.label}</button>`).join("");
-  el.querySelectorAll(".mbtn").forEach(b=>b.addEventListener("click",()=>{
-    designerMonth=b.dataset.m==="all"?"all":parseInt(b.dataset.m,10);
+  renderYearMenus(el,months.map(key=>({key,period:key})),designerMonth,"all","Tổng",key=>{
+    designerMonth=key;
     render();
-  }));
+  });
 }
 function renderDesigners(data){
   renderDesignerMonths(data);
   // lọc theo tháng nếu chọn
   let scope=data;
-  if(designerMonth!=="all") scope=data.filter(r=>taskMonth(r)===designerMonth);
+  if(designerMonth!=="all") scope=data.filter(r=>taskPeriod(r)===designerMonth);
   // chỉ tính task đã có người nhận (admin đã được gộp vào RAW nên đếm bình thường)
   const assigned=scope.filter(r=>r.assignee);
   const byD={};
@@ -1624,17 +1685,17 @@ function renderDesignerDetail(scope){
   const cnt=(fn)=>{const m={};rows.forEach(r=>{const k=fn(r);if(k)m[k]=(m[k]||0)+1;});return Object.entries(m).sort((a,b)=>b[1]-a[1]);};
   const byStatus=cnt(r=>r.status||"(trống)");
   const bySrc=cnt(r=>r.sourceName);
-  const byMonth=cnt(r=>{const m=taskMonth(r);return m?("Tháng "+m):null;});
+  const byMonth=cnt(r=>{const m=taskPeriod(r);return m?MONTH_LABEL(m):null;});
   // danh sách TẤT CẢ task, sắp theo tháng rồi theo trạng thái cần xử lý trước
   const allTasks=[...rows].sort((a,b)=>{
-    const ma=taskMonth(a)||99, mb=taskMonth(b)||99; if(ma!==mb) return mb-ma; // tháng mới trước
+    const ma=taskPeriod(a)||99, mb=taskPeriod(b)||99; if(ma!==mb) return mb-ma; // tháng mới trước
     const pa=isPending(a.status)?0:1, pb=isPending(b.status)?0:1; return pa-pb;
   });
   const rowLine=(arr)=>arr.map(([k,v])=>`<div class="dd-row"><span>${esc(k)}</span><b>${v}</b></div>`).join("");
   const dc=designerColor(openDesigner);
-  const monthLabel = designerMonth==="all" ? "tất cả tháng" : ("Tháng "+designerMonth);
+  const monthLabel = designerMonth==="all" ? "tất cả tháng" : MONTH_LABEL(designerMonth);
   // Tổng ĐIỂM & SL HÌNH của designer (từ link điểm) — theo tháng đang chọn, "all" = cộng mọi tháng
-  const sbRows=SCOREBOARD.filter(s=>s.designer===openDesigner && (designerMonth==="all" || scoreMonthNum(s.month)===designerMonth));
+  const sbRows=SCOREBOARD.filter(s=>s.designer===openDesigner && (designerMonth==="all" || scorePeriod(s.month)===designerMonth));
   const sumDiem=sbRows.reduce((a,s)=>a+(s.diem||0),0);
   const sumSL=sbRows.reduce((a,s)=>a+(s.slHinh||0),0);
   const fmtN=n=>n.toLocaleString("vi-VN",{maximumFractionDigits:2});
@@ -1746,25 +1807,23 @@ let sortState={k:null,asc:true};
 // Nút chọn tháng cho bảng Chi tiết
 function renderFullMonths(data){
   const el=document.getElementById("fullMonths");
-  const months=[...new Set(data.filter(r=>taskMonth(r)).map(taskMonth))].sort((a,b)=>a-b);
+  const months=[...new Set(data.filter(r=>taskPeriod(r)).map(taskPeriod))].sort((a,b)=>a-b);
   if(fullMonth!=="all" && !months.includes(fullMonth)) fullMonth="all";
-  const tabs=[{k:"all",label:"Tổng"}].concat(months.map(m=>({k:m,label:"T"+m})));
-  el.innerHTML=tabs.map(t=>`<button class="mbtn ${fullMonth==t.k?'active':''}" data-m="${t.k}">${t.label}</button>`).join("");
-  el.querySelectorAll(".mbtn").forEach(b=>b.addEventListener("click",()=>{
-    fullMonth=b.dataset.m==="all"?"all":parseInt(b.dataset.m,10);
+  renderYearMenus(el,months.map(key=>({key,period:key})),fullMonth,"all","Tổng",key=>{
+    fullMonth=key;
     renderFullTable(applyFilters());
-  }));
+  });
 }
 function renderFullTable(data){
   renderFullMonths(data);
   // lọc theo tháng đã chọn ở bảng Chi tiết
-  let scope=(fullMonth!=="all") ? data.filter(r=>taskMonth(r)===fullMonth) : data;
+  let scope=(fullMonth!=="all") ? data.filter(r=>taskPeriod(r)===fullMonth) : data;
   // lọc theo designer (từ nút "Xem tất cả" trong chi tiết Top Designer)
   if(fullDesigner) scope=scope.filter(r=>r.assignee===fullDesigner);
   const focusEl=document.getElementById("fullFocus");
   if(focusEl) focusEl.innerHTML = fullDesigner
     ? `<span class="focus-chip">👤 Chỉ xem: <b>${esc(fullDesigner.replace(/^\d+\s*-\s*/,''))}</b> <button id="fullFocusClear" title="Bỏ lọc">✕</button></span>` : "";
-  document.getElementById("cntFull").textContent=`${scope.length} dòng`+(fullMonth!=="all"?` · Tháng ${fullMonth}`:"");
+  document.getElementById("cntFull").textContent=`${scope.length} dòng`+(fullMonth!=="all"?` · ${MONTH_LABEL(fullMonth)}`:"");
   document.getElementById("fullCount").textContent=`Tổng ${scope.length} task (đang lọc)`;
   const fc=document.getElementById("fullFocusClear"); if(fc) fc.addEventListener("click",()=>{fullDesigner=null;render();});
   // Dòng thống kê: bao nhiêu task theo từng chuỗi (theo scope đang xem)
@@ -1817,7 +1876,7 @@ function renderScoreboard(){
   const monthsEl=document.getElementById("scoreMonths");
   const tb=document.querySelector("#scoreTbl tbody");
   const link=document.getElementById("scoreSrcLink"); if(link) link.href=SCORE_HREF;
-  const months=[...new Set(SCOREBOARD.map(s=>s.month))];
+  const months=[...new Set(SCOREBOARD.map(s=>s.month))].sort((a,b)=>scorePeriod(a)-scorePeriod(b));
   if(!months.length){
     monthsEl.innerHTML="";
     tb.innerHTML='<tr><td colspan="5" class="empty">Chưa tải được bảng điểm. Kiểm tra quyền chia sẻ của sheet điểm rồi bấm ↻ Làm mới.</td></tr>';
@@ -1825,11 +1884,11 @@ function renderScoreboard(){
   }
   const ALLKEY="__ALL__";
   if(scoreMonth!==ALLKEY && (!scoreMonth||!months.includes(scoreMonth))) scoreMonth=months[months.length-1];
-  // nút "Tất cả" (gộp mọi tháng) + từng tháng
-  monthsEl.innerHTML=`<button class="mbtn ${scoreMonth===ALLKEY?'active':''}" data-m="${ALLKEY}">Tất cả</button>`
-    +months.map(m=>`<button class="mbtn ${scoreMonth===m?'active':''}" data-m="${esc(m)}">${esc(m)}</button>`).join("");
-  monthsEl.querySelectorAll(".mbtn").forEach(b=>b.addEventListener("click",()=>{scoreMonth=b.dataset.m;renderScoreboard();}));
-  const mNum=scoreMonthNum(scoreMonth);
+  renderYearMenus(monthsEl,months.map(key=>({key,period:scorePeriod(key)})),scoreMonth,ALLKEY,"Tất cả",key=>{
+    scoreMonth=key;
+    renderScoreboard();
+  });
+  const mNum=scorePeriod(scoreMonth);
   let rows;
   if(scoreMonth===ALLKEY){
     // GỘP theo designer qua MỌI tháng: cộng điểm + SL hình; task = đếm thực tế tất cả tháng
@@ -1862,14 +1921,13 @@ function rawDesignerTotalCount(designer){
   return RAW.filter(r=>{ if(r.assignee!==designer) return false; const s=ALL_SOURCES.find(x=>x.key===r.source); return s&&s.inTotal; }).length;
 }
 // Đếm task thực tế của 1 designer trong 1 tháng (sheet chính + hành chính) — khớp Top Designer
-function scoreMonthNum(ms){ const m=(ms||"").match(/(\d{1,2})/); return m?parseInt(m[1],10):null; }
 function rawDesignerMonthCount(designer, monthNum){
   if(monthNum===null) return 0;
   return RAW.filter(r=>{
     if(r.assignee!==designer) return false;
     const s=ALL_SOURCES.find(x=>x.key===r.source);
     if(!(s&&s.inTotal)) return false;
-    return taskMonth(r)===monthNum;
+    return taskPeriod(r)===monthNum;
   }).length;
 }
 
@@ -1891,7 +1949,7 @@ function shorten(s,n=30){s=s||"";return s.length>n?s.slice(0,n-1)+"…":s;}
 /* ---------- Export CSV (đang lọc) ---------- */
 function exportCSV(){
   let data=applyFilters();
-  if(fullMonth!=="all") data=data.filter(r=>taskMonth(r)===fullMonth);
+  if(fullMonth!=="all") data=data.filter(r=>taskPeriod(r)===fullMonth);
   const head=["Nguồn","Nội dung task","Link","Người order","Loại task","SL","Site","Ngày cần TK","Ngày Live","Status","Người nhận","Điểm (ước tính)","Figma","Note"];
   const lines=[head].concat(data.map(r=>{const sc=taskScore(r);return [r.sourceName,r.task,r.link,r.orderer,r.type,r.qty,r.siteRaw,r.needBy,r.live,r.status,r.assignee,sc!=null?sc:"",r.figma,r.note];}));
   const csv=lines.map(row=>row.map(c=>{c=(c==null?"":String(c));return /[",\n]/.test(c)?'"'+c.replace(/"/g,'""')+'"':c;}).join(",")).join("\n");
